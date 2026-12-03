@@ -1,6 +1,6 @@
 {
-  "name": "Mini Soccer Jumat",
-  "short_name": "Mini Soccer",
+  "name": "IkhwahSoccer",
+  "short_name": "IkhwahSoccer",
   "description": "Timer, skor, klasemen, dan poster untuk mini soccer Jumat.",
   "lang": "id",
   "start_url": "./index.html",
