@@ -523,9 +523,16 @@ function load(){
 }
 function save(){try{localStorage.setItem('ms3',JSON.stringify(S))}catch(e){}}
 let S=load();
-const MS=Object.assign({url:'',key:''},window.MS_CONFIG||{},(S.sync&&{url:S.sync.url||'',key:S.sync.key||''})||{});
-if(S.sync){if(!S.sync.url&&MS.url)S.sync.url=MS.url;if(!S.sync.key&&MS.key)S.sync.key=MS.key;}
-const SYNC=()=>!!(MS.url&&MS.key&&S.sync&&S.sync.code);
+function getCfg(){
+  const w=window.MS_CONFIG||{};
+  const s=(S&&S.sync)||{};
+  const url=(w.url||s.url||'').trim();
+  const key=(w.key||s.key||'').trim();
+  return{url,key};
+}
+const MS={get url(){return getCfg().url},get key(){return getCfg().key}};
+if(S.sync){const _c=getCfg();if(!S.sync.url&&_c.url)S.sync.url=_c.url;if(!S.sync.key&&_c.key)S.sync.key=_c.key;}
+const SYNC=()=>!!(getCfg().url&&getCfg().key&&S.sync&&S.sync.code);
 let tab=S.tab||'jadwal',klSel=null,mainMode='list',rem=600,running=false,endAt=0,ended=false,tick=null,ctx=null,lock=null,posterURL='',posterMode='klas',popK=null,lastSync=0,schBusy=false,needDraw=false;
 
 /* ===== helpers liga ===== */
@@ -1553,10 +1560,11 @@ function vStat(){
 /* pengaturan */
 function vSet(){
   S.sync=Object.assign({code:'',pin:'',url:'',key:''},S.sync||{});
-  if(!MS.url&&S.sync.url)MS.url=S.sync.url;
-  if(!MS.key&&S.sync.key)MS.key=S.sync.key;
+  const cfg=getCfg();
+  if(!S.sync.url&&cfg.url)S.sync.url=cfg.url;
+  if(!S.sync.key&&cfg.key)S.sync.key=cfg.key;
   const loc=S.leagues.filter(l=>!l.upd).length;
-  const hasCfg=!!(MS.url&&MS.key);
+  const hasCfg=!!(cfg.url&&cfg.key);
   const sync=`<div class="card"><h2>Sinkronisasi Supabase</h2><p class="mu" style="margin:0 0 6px">Konfigurasi URL &amp; Key diambil dari <code>config.js</code>. Isi kode grup dan PIN panitia di bawah.</p>
   <label class="lb" for="sb_code">Kode grup</label>
   <input class="ct" id="sb_code" placeholder="Kode grup" autocapitalize="off" autocomplete="off" value="${esc(S.sync.code||'')}" oninput="S.sync.code=this.value.trim();save()">
@@ -1658,11 +1666,13 @@ async function sharePoster(){
 
 /* ===== sinkronisasi (Supabase) ===== */
 async function rpc(fn,args){
+  const {url,key}=getCfg();
+  if(!url||!key)throw new Error('Konfigurasi config.js belum terbaca');
   const ac=new AbortController(),to=setTimeout(()=>ac.abort(),15000);
   try{
-    const h={'apikey':MS.key,'Content-Type':'application/json'};
-    if(String(MS.key).startsWith('eyJ'))h.Authorization='Bearer '+MS.key;
-    const base=String(MS.url).replace(/\/+$/,'').replace(/\/rest\/v1$/,'');
+    const h={'apikey':key,'Content-Type':'application/json'};
+    if(String(key).startsWith('eyJ'))h.Authorization='Bearer '+key;
+    const base=String(url).replace(/\/+$/,'').replace(/\/rest\/v1$/,'');
     const r=await fetch(base+'/rest/v1/rpc/'+fn,{method:'POST',headers:h,body:JSON.stringify(args),signal:ac.signal});
     const t=await r.text();
     if(!r.ok)throw new Error(t||('HTTP '+r.status));
@@ -1684,7 +1694,7 @@ async function adminPin(){
   if(!v||!v.trim())return null;
   S.sync.pin=v.trim();save();return S.sync.pin;
 }
-function syncStat(){if(!MS.url)return '';if(!S.sync.code)return 'Isi kode grup lalu tekan Hubungkan.';return lastSync?'Terhubung · diperbarui '+new Date(lastSync).toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit'}):'Belum terhubung.'}
+function syncStat(){if(!getCfg().url)return '';if(!S.sync.code)return 'Isi kode grup lalu tekan Hubungkan.';return lastSync?'Terhubung · diperbarui '+new Date(lastSync).toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit'}):'Belum terhubung.'}
 function setSyncStat(m){const el=document.getElementById('sst');if(el)el.textContent=m==='ok'?syncStat():m}
 function idle(){const a=document.activeElement;return !document.querySelector('.ov')&&!(a&&/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName))}
 let pt=null;
