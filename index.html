@@ -1711,35 +1711,13 @@ async function pushLeague(L){
   }
 }
 function sigAll(){return JSON.stringify(S.leagues.map(l=>[l.id,l.upd,l.name,l.date,l.endDate,l.start,l.end,l.venue,l.nMatches,l.nTeams,l.dur,!!l._d]))}
-function withTimeout(promise,ms=12000,label='Koneksi timeout'){
-  return Promise.race([
-    promise,
-    new Promise((_,reject)=>setTimeout(()=>reject(new Error(label)),ms))
-  ]);
-}
 async function loadLeagues(force){
-  if(S.sync){
-    if(!MS.url&&S.sync.url)MS.url=S.sync.url;
-    if(!MS.key&&S.sync.key)MS.key=S.sync.key;
-  }
-  if(!MS.url||!MS.key){
-    setSyncStat('Config belum terbaca (cek config.js)');
-    if(force)toast('Konfigurasi config.js belum terdeteksi');
-    return;
-  }
-  if(!S.sync||!S.sync.code){
-    setSyncStat('Isi kode grup lalu tekan Hubungkan.');
-    if(force)toast('Isi kode grup dulu');
-    return;
-  }
-  if(schBusy&&!force)return;
+  if(!SYNC()||(schBusy&&!force))return;
   schBusy=true;
   try{
-    if(typeof flushPush==='function'){
-      await withTimeout(Promise.resolve(flushPush()),10000,'Flush data timeout');
-    }
+    await flushPush();
     const known={};S.leagues.forEach(l=>{if(l.upd&&!l._refetch)known[l.id]=String(l.upd)});
-    const a=(await withTimeout(rpc('lg_get',{p_code:S.sync.code,p_known:known}),12000,'Permintaan ke server timeout'))||[];
+    const a=(await rpc('lg_get',{p_code:S.sync.code,p_known:known}))||[];
     const before=sigAll(),old=new Map(S.leagues.map(l=>[l.id,l]));
     const next=a.map(x=>{
       const o=old.get(x.id);
@@ -1761,16 +1739,10 @@ async function loadLeagues(force){
     S.leagues=next;ensureSel();lastSync=Date.now();save();setSyncStat('ok');
     if(sigAll()!==before||dataChanged)needDraw=true;
     if(needDraw&&idle()){needDraw=false;if(!running)rem=Math.min(rem,DURS());draw()}
-    else if(force){setSyncStat('ok')}
   }catch(e){setSyncStat(errMsg(e));if(force)toast(errMsg(e))}
   finally{schBusy=false}
 }
 async function syncNow(){
-  const codeInp=document.getElementById('sb_code');
-  const pinInp=document.getElementById('sb_pin');
-  if(codeInp&&codeInp.value.trim())S.sync.code=codeInp.value.trim();
-  if(pinInp&&pinInp.value.trim())S.sync.pin=pinInp.value.trim();
-  save();
   if(!S.sync.code){toast('Isi kode grup dulu');return}
   setSyncStat('Menghubungkan…');await loadLeagues(true);
 }
