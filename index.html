@@ -1565,7 +1565,7 @@ function vSet(){
   if(!S.sync.key&&cfg.key)S.sync.key=cfg.key;
   const loc=S.leagues.filter(l=>!l.upd).length;
   const hasCfg=!!(cfg.url&&cfg.key);
-  const sync=`<div class="card"><h2>Sinkronisasi Supabase</h2><p class="mu" style="margin:0 0 6px">Konfigurasi URL &amp; Key diambil dari <code>config.js</code>. Isi kode grup dan PIN panitia di bawah.</p>
+  const sync=`<div class="card"><h2>Sinkronisasi</h2><p class="mu" style="margin:0 0 6px">Isi kode grup dan PIN panitia di bawah.</p>
   <label class="lb" for="sb_code">Kode grup</label>
   <input class="ct" id="sb_code" placeholder="Kode grup" autocapitalize="off" autocomplete="off" value="${esc(S.sync.code||'')}" oninput="S.sync.code=this.value.trim();save()">
   <label class="lb" for="sb_pin">PIN panitia (khusus panitia)</label>
