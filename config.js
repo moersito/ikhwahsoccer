@@ -1,9 +1,6 @@
-// Isi dua nilai ini dari Supabase: Project Settings > API
-//   url : "Project URL"  (contoh: https://abcdxyz.supabase.co)
-//   key : kunci PUBLIK "anon" / "publishable"  (BUKAN service_role / secret)
-// Kunci publik memang boleh ada di sini. Kode grup & PIN TIDAK ditaruh di file ini.
-// Biarkan kosong untuk memakai mode lokal (data hanya di HP masing-masing).
+// Alamat Web App dari Google Apps Script (berakhiran /exec).
+// Cara membuatnya ada di README.txt. Kosongkan untuk mode lokal (data hanya di HP masing-masing).
+// Jangan menaruh password atau kode undangan di file ini.
 window.MS_CONFIG = {
-  url: "https://hfrovtupargebgbmchoj.supabase.co", 
-  key: "sb_publishable_QYMjFtLSoWS9cHi3F3quSw_Va5X7qH_" 
+  api: ""
 };

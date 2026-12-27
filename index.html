@@ -475,17 +475,16 @@ function jerseySVG(color,style,c2){
 }
 
 function blank(){
-  return{v:3,leagues:[],players:[],sel:'',me:{n:'',pos:'ANY'},uid:'u'+Date.now().toString(36)+rnd(),sync:{code:'',pin:''},sound:true,tab:'jadwal',sub:'menu',timTab:'pemain',pemainSel:''};
+  return{v:3,leagues:[],players:[],sel:'',me:{n:'',pos:'ANY'},uid:'u'+Date.now().toString(36)+rnd(),sync:{token:'',username:'',nama:'',role:'',gs:1},sound:true,tab:'jadwal',sub:'menu',timTab:'pemain',pemainSel:''};
 }
 function migrate(o){
   const b=blank();
   b.me=Object.assign(b.me,o.me||{});
   b.sound=o.sound!==false;
-  b.sync=Object.assign(b.sync,o.sync||{});
   const pMap=new Map();
   (o.leagues||[]).forEach(l=>{
     const endDate=l.endDate||l.date||isoToday();
-    const nl=Object.assign({},l,{endDate,data:Object.assign({cur:0,finished:false,teams:[],matches:[]},l.data||{})});
+    const nl=Object.assign({},l,{upd:0,_d:false,endDate,data:Object.assign({cur:0,finished:false,teams:[],matches:[]},l.data||{})});
     (nl.data.teams||[]).forEach(t=>{
       t.jersey=t.jersey||'solid';
       t.jersey2=t.jersey2||'#ffffff';
@@ -507,11 +506,14 @@ function migrate(o){
   b.sel=o.sel||(b.leagues[0]?b.leagues[0].id:'');
   return b;
 }
+/* Tandai liga sebagai data lokal supaya tidak hilang saat pindah server dan bisa diunggah lagi */
+function lepasServer(ls){(ls||[]).forEach(l=>{l.upd=0;l._d=false;delete l._refetch})}
 function load(){
   try{
     const s3=JSON.parse(localStorage.getItem('ms3'));
     if(s3&&s3.v===3){
       const b=blank();
+      if(!(s3.sync&&s3.sync.gs)){lepasServer(s3.leagues);s3.sync={}} // data dari versi Supabase
       return Object.assign(b,s3,{sync:Object.assign(b.sync,s3.sync||{}),me:Object.assign(b.me,s3.me||{}),leagues:s3.leagues||[],players:s3.players||[]});
     }
   }catch(e){}
@@ -523,16 +525,9 @@ function load(){
 }
 function save(){try{localStorage.setItem('ms3',JSON.stringify(S))}catch(e){}}
 let S=load();
-function getCfg(){
-  const w=window.MS_CONFIG||{};
-  const s=(S&&S.sync)||{};
-  const url=(w.url||s.url||'').trim();
-  const key=(w.key||s.key||'').trim();
-  return{url,key};
-}
-const MS={get url(){return getCfg().url},get key(){return getCfg().key}};
-if(S.sync){const _c=getCfg();if(!S.sync.url&&_c.url)S.sync.url=_c.url;if(!S.sync.key&&_c.key)S.sync.key=_c.key;}
-const SYNC=()=>!!(getCfg().url&&getCfg().key&&S.sync&&S.sync.code);
+function apiUrl(){return String((window.MS_CONFIG||{}).api||'').trim()}
+const SYNC=()=>!!(apiUrl()&&S.sync&&S.sync.token);
+const ADMIN=()=>S.sync.role==='admin';
 let tab=S.tab||'jadwal',klSel=null,mainMode='list',rem=600,running=false,endAt=0,ended=false,tick=null,ctx=null,lock=null,posterURL='',posterMode='klas',popK=null,lastSync=0,schBusy=false,needDraw=false;
 
 /* ===== helpers liga ===== */
@@ -594,7 +589,7 @@ function leagueScorers(L){
   return Object.entries(c).map(([k,n])=>{const i=k.indexOf('|');return{t:k.slice(0,i),p:k.slice(i+1),n}}).sort((a,b)=>b.n-a.n||a.p.localeCompare(b.p));
 }
 function mut(L){L._d=SYNC();L._v=(L._v||0)+1;save();if(SYNC())schedPush()}
-async function canEdit(){if(!SYNC()||S.sync.pin)return true;const p=await adminPin();return p!==null}
+async function canEdit(){if(!SYNC()||ADMIN())return true;toast('Khusus panitia');return false}
 function noLeague(){return `<div class="card empty">${I.cal}<div><b>Belum ada liga</b></div><p class="mu" style="margin:4px 0 14px">Buat liga di tab Jadwal terlebih dulu.</p><button class="btn go" onclick="go('jadwal')">Ke Jadwal</button></div>`}
 function selBar(){
   const L=curL();
@@ -666,11 +661,12 @@ async function saveLeague(id){
   const data=reshape?newData(nT,nM,L&&L.data.teams):null;
   const nid=id||('l'+Date.now().toString(36)+rnd());
   if(SYNC()){
-    const pin=await adminPin();if(pin===null)return;
+    if(!(await canEdit()))return;
     try{
       const payloadData=data||(L?L.data:newData(nT,nM));
       payloadData._meta={endDate};
-      await rpc('lg_save_league',{p_code:S.sync.code,p_pin:pin,p_id:nid,p_name:name,p_date:date,p_start:start,p_end:end,p_venue:venue,p_n_matches:nM,p_n_teams:nT,p_dur:dur,p_data:payloadData});
+      payloadData._masterPlayers=S.players;
+      await api('simpanLiga',{liga:{id:nid,name,date,start,end,venue,nMatches:nM,nTeams:nT,dur,data:payloadData}});
       closeSheet();if(!id)S.sel=nid;if(L&&data){L._d=false}await loadLeagues(true);rem=DURS();draw();toast(id?'Liga diperbarui':'Liga dibuat');
     }catch(e){onErr(e)}
     return;
@@ -684,8 +680,8 @@ async function delLeague(id){
   if(running&&S.sel===id){toast('Hentikan timer dulu');return}
   if(!(await uiConfirm('Hapus liga?','"'+lname(L)+'" beserta hasil pertandingannya akan dihapus.','Hapus',true)))return;
   if(SYNC()){
-    const pin=await adminPin();if(pin===null)return;
-    try{await rpc('lg_delete',{p_code:S.sync.code,p_pin:pin,p_id:id});S.leagues=S.leagues.filter(x=>x.id!==id);ensureSel();await loadLeagues(true);draw();toast('Liga dihapus')}catch(e){onErr(e)}
+    if(!(await canEdit()))return;
+    try{await api('hapusLiga',{id});S.leagues=S.leagues.filter(x=>x.id!==id);ensureSel();await loadLeagues(true);draw();toast('Liga dihapus')}catch(e){onErr(e)}
     return;
   }
   S.leagues=S.leagues.filter(x=>x.id!==id);ensureSel();save();draw();toast('Liga dihapus');
@@ -878,6 +874,7 @@ async function sharePlayerStatsPoster(pid){
   if(!playerStatsPosterURL)return;
   try{
     const b=await (await fetch(playerStatsPosterURL)).blob();
+    if(NATIVE()){await natShare('player-stats.png',b,'Poster Player Stats');return}
     const f=new File([b],'player-stats.png',{type:'image/png'});
     if(navigator.canShare&&navigator.canShare({files:[f]})){await navigator.share({files:[f],title:'Poster Player Stats'});return}
   }catch(e){}
@@ -1425,7 +1422,7 @@ async function toggle(){
   whistle(fresh?'start':'short');vib(fresh?[80]:[40]);
   tick=setInterval(()=>{rem=(endAt-Date.now())/1000;updClock();if(rem<=0)finish()},200);draw();
 }
-function stopT(){running=false;clearInterval(tick);try{lock&&lock.release()}catch(e){}lock=null}
+function stopT(){running=false;if(NATIVE())nat('KeepAwake','allowSleep').catch(()=>{});clearInterval(tick);try{lock&&lock.release()}catch(e){}lock=null}
 function finish(){stopT();rem=0;ended=true;whistle('final');vib([500,200,500,200,800]);draw()}
 function resetT(){stopT();rem=DURS();ended=false;draw()}
 async function next(){
@@ -1477,7 +1474,7 @@ function whistle(kind,force){
   else blast(t,1.1,F);
 }
 function tSound(){S.sound=S.sound===false;save();if(S.sound!==false){audio();whistle('short');toast('Peluit menyala')}else toast('Peluit dimatikan');draw()}
-async function wake(){try{if(navigator.wakeLock)lock=await navigator.wakeLock.request('screen')}catch(e){}}
+async function wake(){if(NATIVE()){nat('KeepAwake','keepAwake').catch(()=>{});return}try{if(navigator.wakeLock)lock=await navigator.wakeLock.request('screen')}catch(e){}}
 
 /* ===== klasemen ===== */
 function gt(L,m){
@@ -1559,20 +1556,14 @@ function vStat(){
 }
 /* pengaturan */
 function vSet(){
-  S.sync=Object.assign({code:'',pin:'',url:'',key:''},S.sync||{});
-  const cfg=getCfg();
-  if(!S.sync.url&&cfg.url)S.sync.url=cfg.url;
-  if(!S.sync.key&&cfg.key)S.sync.key=cfg.key;
   const loc=S.leagues.filter(l=>!l.upd).length;
-  const hasCfg=!!(cfg.url&&cfg.key);
-  const sync=`<div class="card"><h2>Sinkronisasi</h2><p class="mu" style="margin:0 0 6px">Isi kode grup dan PIN panitia di bawah.</p>
-  <label class="lb" for="sb_code">Kode grup</label>
-  <input class="ct" id="sb_code" placeholder="Kode grup" autocapitalize="off" autocomplete="off" value="${esc(S.sync.code||'')}" oninput="S.sync.code=this.value.trim();save()">
-  <label class="lb" for="sb_pin">PIN panitia (khusus panitia)</label>
-  <input class="ct" id="sb_pin" type="password" placeholder="PIN panitia (khusus panitia)" autocomplete="off" value="${esc(S.sync.pin||'')}" oninput="S.sync.pin=this.value.trim();save()">
-  <button class="btn go big" style="margin-top:10px" onclick="syncNow()">Hubungkan / muat ulang</button>
-  <div class="mu" id="sst" style="margin-top:8px">${hasCfg?syncStat():'Konfigurasi config.js belum terdeteksi; pastikan config.js tersedia lalu isi kode grup.'}</div>
-  ${SYNC()&&loc?`<button class="btn s big" style="margin-top:10px" onclick="uploadLocal()">Unggah ${loc} liga lokal ke server</button>`:''}</div>`;
+  const sync=!apiUrl()?`<div class="card"><h2>Mode lokal</h2><p class="mu" style="margin:0">Alamat server di config.js masih kosong, jadi data hanya tersimpan di HP ini.</p></div>`
+  :`<div class="card"><h2>Akun</h2><div><b>${esc(S.sync.nama)}</b> <span class="tag">${ADMIN()?'Panitia':'Penonton'}</span></div>
+  <div class="mu">@${esc(S.sync.username)}</div>
+  <div class="mu" id="sst" style="margin:8px 0 12px">${syncStat()}</div>
+  <button class="btn go big" onclick="syncNow()">Muat ulang data</button>
+  ${ADMIN()&&loc?`<button class="btn s big" style="margin-top:10px" onclick="uploadLocal()">Unggah ${loc} liga lokal ke server</button>`:''}
+  <div class="row" style="margin-top:10px"><button class="btn s" onclick="passSheet()">Ganti password</button><button class="btn s" onclick="logout()">Keluar</button></div></div>`;
   return `${sync}
   <div class="card"><h2>Cadangan data</h2><p class="mu" style="margin:0 0 10px">Simpan salinan data (jadwal, pemain, tim, hasil) ke file JSON, atau pulihkan dari file.</p>
   <div class="row"><button class="btn s" onclick="exportData()">Ekspor</button><label class="btn s">Impor<input type="file" accept="application/json,.json" hidden onchange="importData(this)"></label></div></div>`;
@@ -1659,66 +1650,116 @@ function makeLineup(L,img){
   posterURL=c.toDataURL('image/png');img.src=posterURL;const a=document.getElementById('dl');if(a)a.href=posterURL;
 }
 async function sharePoster(){
-  try{const b=await (await fetch(posterURL)).blob();const f=new File([b],'ikhwah-soccer.png',{type:'image/png'});
+  try{const b=await (await fetch(posterURL)).blob();if(NATIVE()){await natShare('ikhwah-soccer.png',b,'Ikhwah Soccer');return}
+    const f=new File([b],'ikhwah-soccer.png',{type:'image/png'});
     if(navigator.canShare&&navigator.canShare({files:[f]})){await navigator.share({files:[f],title:'Ikhwah Soccer'});return}}catch(e){}
   toast('Tekan lama gambar poster, lalu simpan.');
 }
 
-/* ===== sinkronisasi (Supabase) ===== */
-async function rpc(fn,args){
-  const {url,key}=getCfg();
-  if(!url||!key)throw new Error('Konfigurasi config.js belum terbaca');
-  const ac=new AbortController(),to=setTimeout(()=>ac.abort(),15000);
+/* ===== fitur khusus APK (Capacitor) ===== */
+const NATIVE=()=>!!(window.Capacitor&&window.Capacitor.isNativePlatform&&window.Capacitor.isNativePlatform());
+const nat=(plugin,fn,opt)=>window.Capacitor.nativePromise(plugin,fn,opt||{});
+async function natShare(name,blob,title){
+  const data=await new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(String(r.result).split(',')[1]);r.onerror=no;r.readAsDataURL(blob)});
+  const f=await nat('Filesystem','writeFile',{path:name,data,directory:'CACHE'});
+  try{await nat('Share','share',{title,files:[f.uri]})}catch(e){if(!/cancel/i.test(String(e&&e.message)))throw e}
+}
+
+/* ===== akun & sinkronisasi (Google Sheet lewat Apps Script) ===== */
+async function api(aksi,args){
+  const ac=new AbortController(),to=setTimeout(()=>ac.abort(),30000);
+  const token=S.sync.token;
   try{
-    const h={'apikey':key,'Content-Type':'application/json'};
-    if(String(key).startsWith('eyJ'))h.Authorization='Bearer '+key;
-    const base=String(url).replace(/\/+$/,'').replace(/\/rest\/v1$/,'');
-    const r=await fetch(base+'/rest/v1/rpc/'+fn,{method:'POST',headers:h,body:JSON.stringify(args),signal:ac.signal});
-    const t=await r.text();
-    if(!r.ok)throw new Error(t||('HTTP '+r.status));
-    return t?JSON.parse(t):null;
+    // Tanpa header Content-Type khusus: Apps Script tidak menjawab preflight CORS
+    const r=await fetch(apiUrl(),{method:'POST',body:JSON.stringify({aksi,token,...args}),signal:ac.signal});
+    let j;try{j=JSON.parse(await r.text())}catch(e){throw new Error('Server tidak menjawab dengan benar')}
+    if(j.ok)return j.hasil;
+    const e=new Error(j.pesan||'Terjadi kesalahan');e.kode=j.kode;
+    if(j.kode==='LOGIN'&&token&&token===S.sync.token){S.sync.token='';save();closeSheet();draw()}
+    if(j.kode==='AKSES'){S.sync.role='penonton';save()}
+    throw e;
   }finally{clearTimeout(to)}
 }
 function errMsg(e){
   const m=String((e&&e.message)||e);
-  if(m.includes('kode_salah'))return 'Kode grup salah';
-  if(m.includes('pin_salah'))return 'PIN panitia salah';
-  if((e&&e.name==='AbortError')||/Failed to fetch|NetworkError|Load failed/i.test(m))return 'Tidak ada koneksi';
-  return 'Gagal: '+m.slice(0,80);
+  if(e&&e.name==='AbortError')return 'Server terlalu lama menjawab';
+  if(/Failed to fetch|NetworkError|Load failed/i.test(m))return 'Tidak ada koneksi';
+  return m.slice(0,90);
 }
-function onErr(e){if(String((e&&e.message)||e).includes('pin_salah')){S.sync.pin='';save()}toast(errMsg(e));setSyncStat(errMsg(e))}
-async function adminPin(){
-  if(!SYNC())return '';
-  if(S.sync.pin)return S.sync.pin;
-  const v=await dlg({title:'PIN panitia',msg:'Masukkan PIN panitia untuk melanjutkan.',input:true,ph:'PIN',ok:'Lanjut'});
-  if(!v||!v.trim())return null;
-  S.sync.pin=v.trim();save();return S.sync.pin;
+function onErr(e){toast(errMsg(e));setSyncStat(errMsg(e))}
+let authMode='masuk',authBusy=false,authVal={};
+function vAuth(){
+  const d=authMode==='daftar',v=k=>esc(authVal[k]||'');
+  return `<form class="card" onsubmit="authGo(event)"><h2>${d?'Daftar akun':'Masuk'}</h2>
+  <p class="mu" style="margin:0 0 6px">${d?'Minta kode undangan ke panitia.':'Masuk untuk melihat jadwal, skor, dan klasemen.'}</p>
+  ${d?`<label class="lb" for="au_n">Nama</label><input class="ct" id="au_n" maxlength="40" autocomplete="name" value="${v('nama')}" required>`:''}
+  <label class="lb" for="au_u">Username</label><input class="ct" id="au_u" maxlength="20" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="username" value="${v('username')}" required>
+  <label class="lb" for="au_p">Password${d?' (minimal 8 karakter)':''}</label><input class="ct" id="au_p" type="password" maxlength="100" autocomplete="${d?'new-password':'current-password'}" required>
+  ${d?`<label class="lb" for="au_k">Kode undangan</label><input class="ct" id="au_k" autocapitalize="off" autocomplete="off" value="${v('kode')}" required>`:''}
+  <button class="btn go big" style="margin-top:14px" id="au_b">${d?'Daftar':'Masuk'}</button>
+  <button type="button" class="opt c" onclick="authMode='${d?'masuk':'daftar'}';draw()">${d?'Sudah punya akun? Masuk':'Belum punya akun? Daftar'}</button>
+  ${d?'':'<p class="mu" style="margin:0;text-align:center">Lupa password? Hubungi panitia.</p>'}</form>`;
 }
-function syncStat(){if(!getCfg().url)return '';if(!S.sync.code)return 'Isi kode grup lalu tekan Hubungkan.';return lastSync?'Terhubung · diperbarui '+new Date(lastSync).toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit'}):'Belum terhubung.'}
+async function authGo(ev){
+  ev.preventDefault();if(authBusy)return;
+  const g=i=>{const x=document.getElementById(i);return x?x.value:''};
+  authVal={nama:g('au_n').trim(),username:g('au_u').trim(),kode:g('au_k').trim()};
+  const b=document.getElementById('au_b');authBusy=true;b.disabled=true;b.textContent='Memproses…';
+  try{
+    setAkun(await api(authMode,{...authVal,password:g('au_p')}));
+    authVal={};authMode='masuk';lastSync=0;draw();await loadLeagues(true);
+  }catch(e){toast(errMsg(e));b.disabled=false;b.textContent=authMode==='daftar'?'Daftar':'Masuk'}
+  finally{authBusy=false}
+}
+function setAkun(r){
+  Object.assign(S.sync,{token:r.token,username:r.username,nama:r.nama,role:r.role});
+  // Perubahan tertunda dari akun panitia tidak boleh nyangkut di akun penonton
+  if(!ADMIN())S.leagues.forEach(l=>{if(l._d){l._d=false;if(l.upd)l._refetch=true}});
+  save();
+}
+async function logout(){
+  if(running){toast('Hentikan timer dulu');return}
+  const n=S.leagues.filter(l=>l._d).length;
+  if(!(await uiConfirm('Keluar dari akun?',n?'Ada perubahan yang belum terkirim ke server dan akan hilang.':'Anda perlu masuk lagi untuk membuka aplikasi.','Keluar',!!n)))return;
+  api('keluar').catch(()=>{});
+  S.sync.token='';S.sync.role='';S.leagues.forEach(l=>{if(l._d&&l.upd){l._d=false;l._refetch=true}});
+  save();draw();
+}
+function passSheet(){
+  showSheet(`<h3>Ganti password</h3><label class="lb" for="gp_l">Password lama</label><input class="ct" id="gp_l" type="password" autocomplete="current-password">
+  <label class="lb" for="gp_b">Password baru (minimal 8 karakter)</label><input class="ct" id="gp_b" type="password" autocomplete="new-password">
+  <button class="btn go big" style="margin-top:14px" id="gp_ok" onclick="passGo()">Simpan</button>`);
+}
+async function passGo(){
+  const b=document.getElementById('gp_ok');b.disabled=true;
+  try{setAkun(await api('gantiPassword',{lama:document.getElementById('gp_l').value,baru:document.getElementById('gp_b').value}));closeSheet();draw();toast('Password diganti')}
+  catch(e){b.disabled=false;toast(errMsg(e))}
+}
+function syncStat(){return lastSync?'Terhubung · diperbarui '+new Date(lastSync).toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit'}):'Belum terhubung.'}
 function setSyncStat(m){const el=document.getElementById('sst');if(el)el.textContent=m==='ok'?syncStat():m}
 function idle(){const a=document.activeElement;return !document.querySelector('.ov')&&!(a&&/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName))}
 let pt=null;
 function schedPush(){clearTimeout(pt);pt=setTimeout(flushPush,1200)}
 async function flushPush(){if(!SYNC())return;for(const L of S.leagues.filter(x=>x._d))await pushLeague(L)}
+const kirim=new Set(); // liga yang sedang dikirim
 async function pushLeague(L){
   if(!SYNC()||!L._d)return true;
-  const pin=S.sync.pin;if(!pin)return false;
+  if(!ADMIN())return false;
+  if(kirim.has(L.id)){schedPush();return false}
   const v=L._v||0;
   L.data._meta={endDate:L.endDate||L.date};
   L.data._masterPlayers=S.players;
-  const full=()=>rpc('lg_save_league',{p_code:S.sync.code,p_pin:pin,p_id:L.id,p_name:L.name||'',p_date:L.date,p_start:L.start,p_end:L.end,p_venue:L.venue||'',p_n_matches:L.nMatches,p_n_teams:L.nTeams,p_dur:L.dur,p_data:L.data});
+  kirim.add(L.id);
   try{
-    let r;
-    if(!L.upd)r=await full();
-    else{r=await rpc('lg_save_data',{p_code:S.sync.code,p_pin:pin,p_id:L.id,p_data:L.data});if(r&&!r.ok)r=await full()}
-    if(r&&r.upd)L.upd=r.upd;
+    const r=await api('simpanLiga',{liga:{id:L.id,name:L.name||'',date:L.date,start:L.start,end:L.end,venue:L.venue||'',nMatches:L.nMatches,nTeams:L.nTeams,dur:L.dur,data:L.data}});
+    L.upd=r.upd;
     if((L._v||0)===v)L._d=false;else schedPush();
-    save();return true;
+    return true;
   }catch(e){
-    if(String((e&&e.message)||e).includes('pin_salah')){S.sync.pin='';L._d=false;L._refetch=true;save();toast('PIN salah, perubahan dibatalkan')}
-    else toast(errMsg(e));
+    if(e.kode==='AKSES'){L._d=false;L._refetch=true}
+    toast(errMsg(e));
     return false;
-  }
+  }finally{kirim.delete(L.id);save()}
 }
 function sigAll(){return JSON.stringify(S.leagues.map(l=>[l.id,l.upd,l.name,l.date,l.endDate,l.start,l.end,l.venue,l.nMatches,l.nTeams,l.dur,!!l._d]))}
 async function loadLeagues(force){
@@ -1726,8 +1767,9 @@ async function loadLeagues(force){
   schBusy=true;
   try{
     await flushPush();
-    const known={};S.leagues.forEach(l=>{if(l.upd&&!l._refetch)known[l.id]=String(l.upd)});
-    const a=(await rpc('lg_get',{p_code:S.sync.code,p_known:known}))||[];
+    const known={},v0={};S.leagues.forEach(l=>{v0[l.id]=l._v||0});S.leagues.forEach(l=>{if(l.upd&&!l._refetch)known[l.id]=String(l.upd)});
+    const res=await api('ambilLiga',{punya:known}),a=res.liga;
+    if(S.sync.role!==res.role){S.sync.role=res.role;needDraw=true}
     const before=sigAll(),old=new Map(S.leagues.map(l=>[l.id,l]));
     const next=a.map(x=>{
       const o=old.get(x.id);
@@ -1739,6 +1781,7 @@ async function loadLeagues(force){
         });
       }
       const L={id:x.id,name:x.name||'',date:x.date,endDate,start:x.start,end:x.end,venue:x.venue||'',nMatches:x.nMatches,nTeams:x.nTeams,dur:x.dur||10,joined:x.joined||[],upd:x.upd,_d:false,_v:o?o._v:0,data:null};
+      if(o&&(kirim.has(o.id)||(o._v||0)!==(v0[x.id]||0)))return o; // berubah selama permintaan berjalan
       if(o&&o._d){L.data=o.data;L._d=true;L.upd=o.upd}
       else if(rawData)L.data=rawData;
       if(!L.data||!L.data.teams)L.data=newData(L.nTeams||3,L.nMatches||9);
@@ -1753,11 +1796,10 @@ async function loadLeagues(force){
   finally{schBusy=false}
 }
 async function syncNow(){
-  if(!S.sync.code){toast('Isi kode grup dulu');return}
   setSyncStat('Menghubungkan…');await loadLeagues(true);
 }
 async function uploadLocal(){
-  const pin=await adminPin();if(pin===null)return;
+  if(!(await canEdit()))return;
   const ls=S.leagues.filter(l=>!l.upd);let n=0;
   for(const L of ls){L._d=true;if(await pushLeague(L))n++}
   await loadLeagues(true);draw();toast(n+' liga diunggah');
@@ -1765,8 +1807,9 @@ async function uploadLocal(){
 
 /* ===== cadangan ===== */
 function exportData(){
-  const c=JSON.parse(JSON.stringify(S));c.sync={code:(c.sync||{}).code||'',pin:''};
+  const c=JSON.parse(JSON.stringify(S));delete c.sync;
   const blob=new Blob([JSON.stringify({app:'ikhwah-soccer',v:3,at:new Date().toISOString(),data:c},null,1)],{type:'application/json'});
+  if(NATIVE()){natShare('ikhwah-soccer-cadangan-'+isoToday()+'.json',blob,'Cadangan IkhwahSoccer').catch(e=>toast(errMsg(e)));return}
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='ikhwah-soccer-cadangan-'+isoToday()+'.json';
   document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1500);toast('Cadangan diunduh');
 }
@@ -1781,7 +1824,7 @@ function importData(inp){
       else if(d&&d.v===2&&Array.isArray(d.leagues))nd=migrate(d);
       if(!nd)throw 0;
       if(!(await uiConfirm('Impor cadangan?','Data di perangkat ini akan diganti dengan isi file.','Impor',true))){inp.value='';return}
-      nd.sync=S.sync;nd.uid=S.uid;S=nd;S.leagues=S.leagues||[];S.players=S.players||[];ensureSel();save();draw();toast('Cadangan diimpor');
+      lepasServer(nd.leagues);nd.sync=S.sync;nd.uid=S.uid;S=nd;S.leagues=S.leagues||[];S.players=S.players||[];ensureSel();save();draw();toast('Cadangan diimpor');
     }catch(e){toast('File cadangan tidak valid')}
     inp.value='';
   };
@@ -1793,6 +1836,16 @@ const TITLES={jadwal:'Jadwal',tim:'Tim & Pemain',main:'Main',klas:'Klasemen',lai
 const SUBT={menu:'Lainnya',poster:'Poster',stat:'Statistik',set:'Pengaturan'};
 function draw(){
   ensureSel();
+  const gate=!!apiUrl()&&!S.sync.token;
+  document.getElementById('nav').parentElement.style.display=gate?'none':'';
+  if(gate){
+    if(running)stopT();
+    document.getElementById('ttl').textContent='IkhwahSoccer';
+    document.getElementById('sub').textContent='Jadwal, skor, dan klasemen mini soccer';
+    document.getElementById('snd').style.display='none';
+    document.getElementById('app').innerHTML=vAuth();return;
+  }
+  document.getElementById('snd').style.display='';
   const L=curL(),sub=S.sub||'menu';
   document.getElementById('ttl').textContent=tab==='lain'?SUBT[sub]:TITLES[tab];
   document.getElementById('sub').textContent=
@@ -1800,7 +1853,7 @@ function draw(){
     tab==='tim'?(S.timTab==='tim'?'Susunan tim, jersey & kapten':(S.pemainSel?'Detil & statistik pemain':'Master data pemain & animasi')):
     tab==='lain'&&sub==='menu'?'Poster, statistik, pengaturan':
     tab==='lain'&&sub==='stat'?'Akumulasi semua liga':
-    tab==='lain'&&sub==='set'?'Sinkronisasi & cadangan data':
+    tab==='lain'&&sub==='set'?'Akun & cadangan data':
     tab==='klas'?(klSel&&getL(klSel)?lname(getL(klSel)):'Status & klasemen semua liga'):
     (L?lname(L):'');
   const sb=document.getElementById('snd');sb.innerHTML=S.sound===false?I.off:I.on;sb.classList.toggle('off',S.sound===false);
@@ -1810,7 +1863,7 @@ function draw(){
   el.innerHTML=tab==='jadwal'?vJadwal():tab==='tim'?vTim():tab==='main'?vMain():tab==='klas'?vKlas():vLain();
   if(tab==='lain'&&sub==='poster')makePoster();
   popK=null;
-  if(SYNC()&&!schBusy&&Date.now()-lastSync>4000)loadLeagues();
+  if(SYNC()&&!schBusy&&Date.now()-lastSync>15000)loadLeagues();
 }
 function go(t){
   closeSheet();
@@ -1824,11 +1877,23 @@ document.addEventListener('visibilitychange',()=>{
   if(SYNC())loadLeagues();
 });
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeSheet()});
-setInterval(()=>{if(!document.hidden&&SYNC())loadLeagues()},15000);
+setInterval(()=>{if(!document.hidden&&SYNC()&&(ADMIN()||Date.now()-lastSync>28000))loadLeagues()},15000);
+if(NATIVE())window.Capacitor.addListener('App','backButton',()=>{
+  const o=[...document.querySelectorAll('.ov')].pop();
+  if(o){const no=o.querySelector('#dno');if(no)no.click();else closeSheet();return}
+  if(SYNC()||!apiUrl()){
+    if(tab==='lain'&&S.sub!=='menu'){subGo('menu');return}
+    if(tab==='klas'&&klSel){klSel=null;draw();return}
+    if(tab==='tim'&&S.pemainSel){backToPemainList();return}
+    if(tab==='main'&&mainMode!=='list'&&!running){backToMatchList();return}
+    if(tab!=='jadwal'){go('jadwal');return}
+  }
+  nat('App','minimizeApp'); // tidak ditutup, supaya timer tidak hilang
+});
 ensureSel();rem=DURS();
 draw();
 </script>
 <script>
-if('serviceWorker' in navigator){window.addEventListener('load',()=>{navigator.serviceWorker.register('sw.js').catch(()=>{})})}
+if('serviceWorker' in navigator&&!NATIVE()){window.addEventListener('load',()=>{navigator.serviceWorker.register('sw.js').catch(()=>{})})}
 </script>
 </body></html>

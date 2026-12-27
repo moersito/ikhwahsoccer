@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">IkhwahSoccer</string>
+    <string name="title_activity_main">IkhwahSoccer</string>
+    <string name="package_name">com.moersito.ikhwahsoccer</string>
+    <string name="custom_url_scheme">com.moersito.ikhwahsoccer</string>
+</resources>
