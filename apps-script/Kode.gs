@@ -15,9 +15,11 @@ const TAB = {
   Sesi: ['token_hash', 'username', 'kedaluwarsa'],
   Liga: ['id', 'nama', 'tanggal', 'mulai', 'selesai', 'tempat', 'jml_match', 'jml_tim', 'durasi', 'versi']
     .concat(Array.from({ length: JML_POTONG }, (_, i) => 'data' + (i + 1))),
+  Pemain: ['id', 'nama', 'nomor', 'posisi', 'diubah'],
   'Rekap Klasemen': ['liga', 'tanggal', 'posisi', 'tim', 'main', 'menang', 'seri', 'kalah', 'gol', 'kebobolan', 'selisih', 'poin'],
   'Rekap Hasil': ['liga', 'tanggal', 'match', 'tim_a', 'skor_a', 'skor_b', 'tim_b', 'status'],
   'Rekap Gol': ['liga', 'tanggal', 'match', 'menit', 'tim', 'pencetak', 'assist', 'bunuh_diri'],
+  'Rekap Pemain': ['nama', 'nomor', 'posisi', 'liga', 'main', 'gol', 'assist', 'kartu_kuning', 'kartu_merah'],
 };
 const ITERASI = 20000;      // jangan diubah setelah ada pengguna
 const SESI_HARI = 90;
@@ -29,17 +31,34 @@ const MAKS_GAGAL = 5;       // login salah sebelum dikunci 15 menit
 function setup() {
   const ss = SpreadsheetApp.getActive();
   Object.keys(TAB).forEach(nama => {
-    if (ss.getSheetByName(nama)) return;
-    const s = ss.insertSheet(nama);
-    // Format teks supaya id, jam, dan hash tidak diubah jadi angka/tanggal
-    if (nama.indexOf('Rekap') !== 0) s.getRange(1, 1, s.getMaxRows(), TAB[nama].length).setNumberFormat('@');
-    s.getRange(1, 1, 1, TAB[nama].length).setValues([TAB[nama]]).setFontWeight('bold');
-    s.setFrozenRows(1);
+    if (!ss.getSheetByName(nama)) buatTab_(ss, nama);
   });
   const p = PropertiesService.getScriptProperties();
   if (!p.getProperty('PEPPER')) p.setProperty('PEPPER', acak_() + acak_());
   if (!p.getProperty('KODE_UNDANGAN')) p.setProperty('KODE_UNDANGAN', acak_().slice(0, 8));
   console.log('Selesai. Kode undangan: ' + p.getProperty('KODE_UNDANGAN'));
+}
+
+function buatTab_(ss, nama) {
+  const s = ss.insertSheet(nama);
+  // Format teks supaya id, jam, dan hash tidak diubah jadi angka/tanggal
+  if (nama.indexOf('Rekap') !== 0) s.getRange(1, 1, s.getMaxRows(), TAB[nama].length).setNumberFormat('@');
+  s.getRange(1, 1, 1, TAB[nama].length).setValues([TAB[nama]]).setFontWeight('bold');
+  s.setFrozenRows(1);
+  if (nama === 'Pemain') isiPemainAwal_();
+  return s;
+}
+
+/** Versi sebelumnya menitipkan daftar pemain di dalam data liga; pindahkan ke tab Pemain. */
+function isiPemainAwal_() {
+  if (!SpreadsheetApp.getActive().getSheetByName('Liga')) return;
+  const ada = {};
+  baca_('Liga').forEach(r => (dataLiga_(r)._masterPlayers || []).forEach(p => {
+    const k = String(p && p.name || '').trim().toLowerCase();
+    if (!k || ada[k]) return;
+    ada[k] = true;
+    tambah_('Pemain', barisPemain_(p));
+  }));
 }
 
 function onOpen() {
@@ -75,6 +94,8 @@ const AKSI = {
   gantiPassword: { fn: gantiPassword_ },
   ambilLiga: { fn: ambilLiga_ },
   simpanLiga: { admin: true, fn: simpanLiga_ },
+  simpanPemain: { admin: true, fn: simpanPemain_ },
+  hapusPemain: { admin: true, fn: hapusPemain_ },
   hapusLiga: { admin: true, fn: hapusLiga_ },
 };
 
@@ -186,6 +207,8 @@ function cariUser_(username) {
 
 /** Mengirim semua liga; isi data hanya disertakan bila versinya beda dari milik aplikasi. */
 function ambilLiga_(d, user) {
+  // Tab baru dibuat di dalam kunci supaya tidak terbentuk dua kali
+  if (!SpreadsheetApp.getActive().getSheetByName('Pemain')) kunci_(tulisRekap_);
   const punya = d.punya || {};
   const liga = baca_('Liga').map(r => {
     const o = {
@@ -195,7 +218,10 @@ function ambilLiga_(d, user) {
     if (String(punya[r.id] || '') !== r.versi) o.data = dataLiga_(r);
     return o;
   });
-  return { role: user.role, nama: user.nama, liga };
+  const pemain = baca_('Pemain').map(r => ({
+    id: r.id, name: r.nama, num: r.nomor, positions: r.posisi.split(',').map(x => x.trim()).filter(String),
+  }));
+  return { role: user.role, nama: user.nama, liga, pemain };
 }
 
 function simpanLiga_(d) {
@@ -228,6 +254,67 @@ function simpanLiga_(d) {
 function hapusLiga_(d) {
   kunci_(() => { if (hapusBaris_('Liga', r => r.id === String(d.id))) tulisRekap_(); });
   return true;
+}
+
+function barisPemain_(p) {
+  const id = String(p.id || ''), nama = String(p.name || '').trim();
+  if (!/^[A-Za-z0-9_-]{1,40}$/.test(id)) gagal_('ID pemain tidak valid');
+  if (!nama || nama.length > 60) gagal_('Nama pemain wajib diisi, maksimal 60 karakter');
+  const posisi = (Array.isArray(p.positions) ? p.positions : []).filter(x => /^[A-Z]{2,3}$/.test(x)).join(',');
+  return { id, nama, nomor: String(p.num === undefined || p.num === null ? '' : p.num).slice(0, 5), posisi, diubah: new Date().toISOString() };
+}
+
+/** Menerima beberapa pemain sekaligus. Nama yang sudah dipakai pemain lain dilewati. */
+function simpanPemain_(d) {
+  if (!Array.isArray(d.pemain) || d.pemain.length > 50) gagal_('Data pemain tidak valid');
+  const baru = d.pemain.map(barisPemain_);
+  return kunci_(() => {
+    const ada = baca_('Pemain'), lewat = [];
+    baru.forEach(p => {
+      if (ada.some(x => x.id !== p.id && x.nama.toLowerCase() === p.nama.toLowerCase())) { lewat.push(p.nama); return; }
+      const lama = ada.find(x => x.id === p.id);
+      if (lama) { ubah_('Pemain', lama._baris, p); Object.assign(lama, p); } else { tambah_('Pemain', p); ada.push(p); }
+    });
+    tulisRekapPemain_();
+    return { lewat };
+  });
+}
+
+function hapusPemain_(d) {
+  const id = String(d.id || '');
+  kunci_(() => { if (hapusBaris_('Pemain', r => r.id === id)) tulisRekapPemain_(); });
+  return true;
+}
+
+/** Statistik dihitung dari nama, sama seperti halaman Statistik di aplikasi. */
+function tulisRekapPemain_() {
+  const s = {};
+  const ambil = nama => {
+    const n = String(nama || '').trim(), k = n.toLowerCase();
+    if (!s[k]) s[k] = { nama: n, nomor: '', posisi: '', liga: 0, main: 0, gol: 0, assist: 0, kartu_kuning: 0, kartu_merah: 0 };
+    return s[k];
+  };
+  baca_('Pemain').forEach(p => { const x = ambil(p.nama); x.nomor = p.nomor; x.posisi = p.posisi; });
+  baca_('Liga').forEach(r => {
+    const data = dataLiga_(r), tim = {}, ikut = {};
+    data.teams.forEach(t => { tim[t.id] = t.players || []; });
+    data.matches.forEach(m => {
+      if (!(m.st || m.done)) return;
+      [m.a, m.b].forEach(t => (tim[t] || []).forEach(p => {
+        const x = ambil(p.n);
+        x.main++;
+        ikut[x.nama.toLowerCase()] = x;
+      }));
+      (m.goals || []).forEach(g => {
+        if (g.p && !g.og) ambil(g.p).gol++;
+        if (g.a) ambil(g.a).assist++;
+      });
+      (m.cards || []).forEach(c => { if (c.p) ambil(c.p)[c.c === 'y' ? 'kartu_kuning' : 'kartu_merah']++; });
+    });
+    Object.keys(ikut).forEach(k => { ikut[k].liga++; });
+  });
+  tulisTab_('Rekap Pemain', Object.keys(s).map(k => s[k])
+    .sort((a, b) => b.gol - a.gol || b.assist - a.assist || b.main - a.main || a.nama.localeCompare(b.nama)));
 }
 
 function dataLiga_(r) {
@@ -277,6 +364,7 @@ function tulisRekap_() {
   tulisTab_('Rekap Klasemen', kl);
   tulisTab_('Rekap Hasil', hasil);
   tulisTab_('Rekap Gol', gol);
+  tulisRekapPemain_();
 }
 
 function tulisTab_(nama, isi) {
@@ -290,9 +378,8 @@ function tulisTab_(nama, isi) {
 // ---------- Akses Sheet ----------
 
 function tab_(nama) {
-  const s = SpreadsheetApp.getActive().getSheetByName(nama);
-  if (!s) throw new Error('Tab ' + nama + ' tidak ada. Jalankan setup()');
-  return s;
+  const ss = SpreadsheetApp.getActive();
+  return ss.getSheetByName(nama) || buatTab_(ss, nama);
 }
 
 function baca_(nama) {

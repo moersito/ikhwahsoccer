@@ -1,4 +1,4 @@
-const CACHE = 'mini-soccer-v9';
+const CACHE = 'mini-soccer-v10';
 const CORE = [
   './',
   './index.html',

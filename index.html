@@ -665,7 +665,7 @@ async function saveLeague(id){
     try{
       const payloadData=data||(L?L.data:newData(nT,nM));
       payloadData._meta={endDate};
-      payloadData._masterPlayers=S.players;
+      titipPemain(payloadData);
       await api('simpanLiga',{liga:{id:nid,name,date,start,end,venue,nMatches:nM,nTeams:nT,dur,data:payloadData}});
       closeSheet();if(!id)S.sel=nid;if(L&&data){L._d=false}await loadLeagues(true);rem=DURS();draw();toast(id?'Liga diperbarui':'Liga dibuat');
     }catch(e){onErr(e)}
@@ -1011,7 +1011,8 @@ function playerForm(id){
     <button class="opt c" onclick="closeSheet()">Batal</button>
   `);
 }
-function savePlayer(id){
+async function savePlayer(id){
+  if(!(await canEdit()))return;
   const name=document.getElementById('pf_n').value.trim();
   const num=document.getElementById('pf_num').value.trim();
   const posBtns=Array.from(document.querySelectorAll('#pf_pos .posbtn.on')).map(b=>b.dataset.k);
@@ -1022,21 +1023,29 @@ function savePlayer(id){
   if(id){
     const p=S.players.find(x=>x.id===id);
     if(p){
-      const oldName=p.name;
+      const oldName=p.name,ubah=new Set();
       p.name=name;p.num=num;p.positions=posBtns;
       S.leagues.forEach(L=>L.data.teams.forEach(t=>t.players.forEach(tp=>{
-        if(tp.uid===id||tp.n===oldName){tp.n=name;tp.pos=posBtns[0];tp.positions=posBtns}
+        if(tp.uid===id||tp.n===oldName){tp.n=name;tp.pos=posBtns[0];tp.positions=posBtns;ubah.add(L)}
       })));
+      // Gol, assist, dan kartu dicatat dengan nama, jadi ikut diganti supaya statistiknya tidak terputus
+      if(oldName!==name)S.leagues.forEach(L=>L.data.matches.forEach(m=>{
+        (m.goals||[]).forEach(g=>{if(g.p===oldName){g.p=name;ubah.add(L)}if(g.a===oldName){g.a=name;ubah.add(L)}});
+        (m.cards||[]).forEach(c=>{if(c.p===oldName){c.p=name;ubah.add(L)}});
+      }));
+      ubah.forEach(mut);mutPemain(p);
     }
   }else{
-    S.players.push({id:'p'+Date.now().toString(36)+rnd(),name,num,positions:posBtns});
+    const p={id:'p'+Date.now().toString(36)+rnd(),name,num,positions:posBtns};S.players.push(p);mutPemain(p);
   }
   save();closeSheet();draw();toast(id?'Data pemain diperbarui':'Pemain ditambahkan');
 }
 async function delPlayer(id){
-  const p=S.players.find(x=>x.id===id);if(!p)return;
+  const p=S.players.find(x=>x.id===id);if(!p||!(await canEdit()))return;
   if(!(await uiConfirm('Hapus pemain?','Hapus "'+p.name+'" dari master data pemain?','Hapus',true)))return;
   S.players=S.players.filter(x=>x.id!==id);
+  if(SYNC())(S.pemDel=S.pemDel||[]).push(id);
+  mutPemain();
   if(S.pemainSel===id){stopMannAuto();S.pemainSel=''}
   save();closeSheet();draw();toast('Pemain dihapus');
 }
@@ -1714,15 +1723,15 @@ async function authGo(ev){
 function setAkun(r){
   Object.assign(S.sync,{token:r.token,username:r.username,nama:r.nama,role:r.role});
   // Perubahan tertunda dari akun panitia tidak boleh nyangkut di akun penonton
-  if(!ADMIN())S.leagues.forEach(l=>{if(l._d){l._d=false;if(l.upd)l._refetch=true}});
+  if(!ADMIN()){S.leagues.forEach(l=>{if(l._d){l._d=false;if(l.upd)l._refetch=true}});bersihPemain()}
   save();
 }
 async function logout(){
   if(running){toast('Hentikan timer dulu');return}
-  const n=S.leagues.filter(l=>l._d).length;
+  const n=S.leagues.filter(l=>l._d).length+S.players.filter(p=>p._d).length+(S.pemDel||[]).length;
   if(!(await uiConfirm('Keluar dari akun?',n?'Ada perubahan yang belum terkirim ke server dan akan hilang.':'Anda perlu masuk lagi untuk membuka aplikasi.','Keluar',!!n)))return;
   api('keluar').catch(()=>{});
-  S.sync.token='';S.sync.role='';S.leagues.forEach(l=>{if(l._d&&l.upd){l._d=false;l._refetch=true}});
+  bersihPemain();S.sync.token='';S.sync.role='';S.leagues.forEach(l=>{if(l._d&&l.upd){l._d=false;l._refetch=true}});
   save();draw();
 }
 function passSheet(){
@@ -1740,7 +1749,40 @@ function setSyncStat(m){const el=document.getElementById('sst');if(el)el.textCon
 function idle(){const a=document.activeElement;return !document.querySelector('.ov')&&!(a&&/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName))}
 let pt=null;
 function schedPush(){clearTimeout(pt);pt=setTimeout(flushPush,1200)}
-async function flushPush(){if(!SYNC())return;for(const L of S.leagues.filter(x=>x._d))await pushLeague(L)}
+async function flushPush(){if(!SYNC())return;flushPemain();for(const L of S.leagues.filter(x=>x._d))await pushLeague(L)}
+/* Daftar pemain punya tab sendiri di Sheet. _d = belum terkirim, S.pemDel = id yang belum terhapus di server */
+let svPemain=false,pemV=0,pemJob=null;
+function titipPemain(data){if(svPemain)delete data._masterPlayers;else data._masterPlayers=S.players} // server versi lama
+function mutPemain(p){pemV++;if(p){p._d=true;p._v=(p._v||0)+1}save();if(SYNC())schedPush()}
+function flushPemain(){return pemJob||(pemJob=kirimPemain().finally(()=>{pemJob=null}))}
+async function kirimPemain(){
+  if(!SYNC()||!svPemain||!ADMIN())return;
+  try{
+    for(const id of (S.pemDel||[]).slice()){await api('hapusPemain',{id});pemV++;S.pemDel=S.pemDel.filter(x=>x!==id);save()}
+    for(;;){
+      const ps=S.players.filter(p=>p._d).slice(0,25);if(!ps.length)break;
+      const v=ps.map(p=>p._v||0);
+      const r=await api('simpanPemain',{pemain:ps.map(p=>({id:p.id,name:p.name,num:p.num||'',positions:p.positions||[]}))});
+      pemV++;ps.forEach((p,i)=>{if((p._v||0)===v[i])delete p._d});save();
+      if(r.lewat.length)toast('Nama sudah dipakai: '+r.lewat.join(', '));
+    }
+  }catch(e){if(e.kode==='AKSES')bersihPemain();toast(errMsg(e))}
+}
+function bersihPemain(){S.pemDel=[];S.players.forEach(p=>{delete p._d})}
+/* Sheet adalah sumber utama. Pemain yang hanya ada di HP saat pertama tersambung disimpan di S.pemLama, lalu diunggah oleh panitia */
+function terapPemain(list){
+  const lama=JSON.stringify(S.players),del=new Set(S.pemDel||[]);
+  const next=list.filter(p=>!del.has(p.id)).map(p=>S.players.find(x=>x.id===p.id&&x._d)||p);
+  const ada=p=>next.some(x=>x.id===p.id||x.name.toLowerCase()===p.name.toLowerCase());
+  if(!S.pemGs){S.pemLama=S.players.filter(p=>!p._d&&!ada(p));S.pemGs=1}
+  S.players.forEach(p=>{if(p._d&&!ada(p))next.push(p)});
+  if(ADMIN()&&(S.pemLama||[]).length){
+    S.pemLama.forEach(p=>{if(!ada(p))next.push(Object.assign(p,{_d:true}))});
+    S.pemLama=[];schedPush();
+  }
+  S.players=next;
+  if(JSON.stringify(next)!==lama)needDraw=true;
+}
 const kirim=new Set(); // liga yang sedang dikirim
 async function pushLeague(L){
   if(!SYNC()||!L._d)return true;
@@ -1748,7 +1790,7 @@ async function pushLeague(L){
   if(kirim.has(L.id)){schedPush();return false}
   const v=L._v||0;
   L.data._meta={endDate:L.endDate||L.date};
-  L.data._masterPlayers=S.players;
+  titipPemain(L.data);
   kirim.add(L.id);
   try{
     const r=await api('simpanLiga',{liga:{id:L.id,name:L.name||'',date:L.date,start:L.start,end:L.end,venue:L.venue||'',nMatches:L.nMatches,nTeams:L.nTeams,dur:L.dur,data:L.data}});
@@ -1766,16 +1808,17 @@ async function loadLeagues(force){
   if(!SYNC()||(schBusy&&!force))return;
   schBusy=true;
   try{
-    await flushPush();
-    const known={},v0={};S.leagues.forEach(l=>{v0[l.id]=l._v||0});S.leagues.forEach(l=>{if(l.upd&&!l._refetch)known[l.id]=String(l.upd)});
+    await flushPush();await flushPemain();
+    const pv0=pemV,known={},v0={};S.leagues.forEach(l=>{v0[l.id]=l._v||0});S.leagues.forEach(l=>{if(l.upd&&!l._refetch)known[l.id]=String(l.upd)});
     const res=await api('ambilLiga',{punya:known}),a=res.liga;
     if(S.sync.role!==res.role){S.sync.role=res.role;needDraw=true}
     const before=sigAll(),old=new Map(S.leagues.map(l=>[l.id,l]));
+    svPemain=!!res.pemain;if(svPemain&&pemV===pv0)terapPemain(res.pemain);
     const next=a.map(x=>{
       const o=old.get(x.id);
       const rawData=(x.data&&x.data.teams)?x.data:(o&&o.data&&!o._refetch?o.data:null);
       const endDate=(rawData&&rawData._meta&&rawData._meta.endDate)||(o&&o.endDate)||x.date;
-      if(rawData&&Array.isArray(rawData._masterPlayers)){
+      if(!res.pemain&&rawData&&Array.isArray(rawData._masterPlayers)){
         rawData._masterPlayers.forEach(mp=>{
           if(mp&&mp.name&&!S.players.some(sp=>sp.id===mp.id||sp.name.toLowerCase()===mp.name.toLowerCase()))S.players.push(mp);
         });
@@ -1824,7 +1867,7 @@ function importData(inp){
       else if(d&&d.v===2&&Array.isArray(d.leagues))nd=migrate(d);
       if(!nd)throw 0;
       if(!(await uiConfirm('Impor cadangan?','Data di perangkat ini akan diganti dengan isi file.','Impor',true))){inp.value='';return}
-      lepasServer(nd.leagues);nd.sync=S.sync;nd.uid=S.uid;S=nd;S.leagues=S.leagues||[];S.players=S.players||[];ensureSel();save();draw();toast('Cadangan diimpor');
+      lepasServer(nd.leagues);delete nd.pemGs;nd.pemLama=[];nd.pemDel=[];(nd.players||[]).forEach(p=>{delete p._d});nd.sync=S.sync;nd.uid=S.uid;S=nd;S.leagues=S.leagues||[];S.players=S.players||[];ensureSel();save();draw();toast('Cadangan diimpor');
     }catch(e){toast('File cadangan tidak valid')}
     inp.value='';
   };
